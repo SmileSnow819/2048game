@@ -1,280 +1,194 @@
-import { useState, useCallback, useRef, useEffect } from 'react';
-import type {
-  Grid,
-  Direction,
-  Move,
-  GameState,
-  ShiftResult,
-  AdvanceResult,
-} from '../types/game';
-import { GRID_SIZE } from '../constants/game';
+import { useCallback, useRef, useState } from 'react';
+import { MAX_UNDO_HISTORY } from '../constants/game';
+import type { Direction, GameState, HistoryEntry } from '../types/game';
 import {
-  createEmptyGrid,
-  randomChoice,
+  cloneGrid,
+  createInitialBoard,
+  createTilesFromGrid,
+  hasReachedTarget,
   isGameOver,
-  deepCloneGrid,
-  saveGameState,
   loadGameState,
-  saveHighestScore,
   loadHighestScore,
+  moveTiles,
+  saveGameState,
+  saveHighestScore,
+  spawnRandomTile,
 } from '../utils/game';
 
-export const useGame = () => {
-  const [gameState, setGameState] = useState<GameState>(() => {
-    const savedState = loadGameState();
-    const highestScore = loadHighestScore();
+let scoreAnimationCounter = 1;
 
-    if (savedState) {
-      return {
-        ...savedState,
-        gameOver: isGameOver(savedState.grid),
-        isAnimating: false,
-        moves: [],
-        highestScore,
-      };
-    }
-
-    const initialGrid = createEmptyGrid();
-    // 初始有两个方块 - 使用独立的函数而不是useCallback中的函数
-    const generateInitialBlock = (grid: Grid): void => {
-      const possiblePositions: [number, number][] = [];
-
-      for (let i = 0; i < GRID_SIZE; i++) {
-        for (let j = 0; j < GRID_SIZE; j++) {
-          if (grid[i][j] === null) {
-            possiblePositions.push([i, j]);
-          }
-        }
-      }
-
-      if (possiblePositions.length > 0) {
-        const position = randomChoice(possiblePositions);
-        grid[position[0]][position[1]] = 2;
-      }
-    };
-
-    generateInitialBlock(initialGrid);
-    generateInitialBlock(initialGrid);
-
-    return {
-      grid: initialGrid,
-      score: 0,
-      steps: 0,
-      gameOver: false,
-      isAnimating: false,
-      moves: [],
-      highestScore,
-    };
+const persistState = (state: GameState): void => {
+  saveGameState({
+    grid: state.grid,
+    score: state.score,
+    steps: state.steps,
+    hasWon: state.hasWon,
+    wonAcknowledged: state.hasWon && !state.showWinModal,
+    history: state.history,
   });
+  saveHighestScore(state.highestScore);
+};
 
+const createInitialState = (): GameState => {
+  const highestScore = loadHighestScore();
+  const saved = loadGameState();
+
+  if (saved) {
+    const resolvedHighest = Math.max(highestScore, saved.score);
+    return {
+      grid: saved.grid,
+      tiles: createTilesFromGrid(saved.grid),
+      score: saved.score,
+      steps: saved.steps,
+      gameOver: isGameOver(saved.grid),
+      hasWon: saved.hasWon,
+      showWinModal: saved.hasWon && !saved.wonAcknowledged,
+      highestScore: resolvedHighest,
+      history: saved.history,
+      scoreAnimation: undefined,
+    };
+  }
+
+  const { grid, tiles } = createInitialBoard();
+  return {
+    grid,
+    tiles,
+    score: 0,
+    steps: 0,
+    gameOver: false,
+    hasWon: false,
+    showWinModal: false,
+    highestScore,
+    history: [],
+    scoreAnimation: undefined,
+  };
+};
+
+export const useGame = () => {
+  const [gameState, setGameState] = useState<GameState>(createInitialState);
   const gameStateRef = useRef<GameState>(gameState);
 
-  useEffect(() => {
-    gameStateRef.current = gameState;
-  }, [gameState]);
-
-  // 生成新方块
-  const generateNewBlock = useCallback((grid: Grid): void => {
-    const possiblePositions: [number, number][] = [];
-
-    for (let i = 0; i < GRID_SIZE; i++) {
-      for (let j = 0; j < GRID_SIZE; j++) {
-        if (grid[i][j] === null) {
-          possiblePositions.push([i, j]);
-        }
-      }
-    }
-
-    if (possiblePositions.length > 0) {
-      const position = randomChoice(possiblePositions);
-      grid[position[0]][position[1]] = 2;
-    }
+  const commitState = useCallback((next: GameState) => {
+    gameStateRef.current = next;
+    setGameState(next);
+    persistState(next);
   }, []);
 
-  // 移动算法
-  const shiftBlock = useCallback(
-    (rowArr: (number | null)[], isReverse: boolean): ShiftResult => {
-      let head = 0;
-      let tail = 1;
-      let incr = 1;
-      let points = 0;
-
-      if (isReverse) {
-        head = rowArr.length - 1;
-        tail = head - 1;
-        incr = -1;
-      }
-
-      const moves: [number, number][] = [];
-
-      while (tail < rowArr.length && 0 <= tail) {
-        if (rowArr[tail] === null) {
-          tail += incr;
-        } else {
-          if (rowArr[head] === null) {
-            rowArr[head] = rowArr[tail];
-            rowArr[tail] = null;
-            moves.push([tail, head]);
-            tail += incr;
-          } else if (rowArr[head] === rowArr[tail]) {
-            rowArr[head] = (rowArr[head] as number) * 2;
-            rowArr[tail] = null;
-            points += rowArr[head] as number;
-            moves.push([tail, head]);
-            head += incr;
-            tail += incr;
-          } else {
-            head += incr;
-            if (head === tail) {
-              tail += incr;
-            }
-          }
-        }
-      }
-
-      return { rowArr, moves, points };
-    },
-    []
-  );
-
-  // 前进一步
   const advance = useCallback(
-    (command: Direction): AdvanceResult => {
-      const currentState = gameStateRef.current;
-      const grid = deepCloneGrid(currentState.grid);
-      const moves: Move[] = [];
-      let points = 0;
-      const isReverse = command === 'right' || command === 'down';
-
-      if (command === 'left' || command === 'right') {
-        for (let i = 0; i < GRID_SIZE; i++) {
-          const rowMove = shiftBlock(grid[i], isReverse);
-          points += rowMove.points;
-
-          for (const move of rowMove.moves) {
-            // 添加边界检查
-            if (
-              move[0] >= 0 &&
-              move[0] < GRID_SIZE &&
-              move[1] >= 0 &&
-              move[1] < GRID_SIZE
-            ) {
-              moves.push([
-                [i, move[0]],
-                [i, move[1]],
-              ]);
-            }
-          }
-        }
-      } else if (command === 'up' || command === 'down') {
-        for (let i = 0; i < GRID_SIZE; i++) {
-          const tmp: (number | null)[] = [];
-
-          // 转置数组
-          for (let j = 0; j < GRID_SIZE; j++) {
-            tmp.push(grid[j][i]);
-          }
-
-          // 合并数组
-          const colMove = shiftBlock(tmp, isReverse);
-          points += colMove.points;
-
-          // push二维点
-          for (const move of colMove.moves) {
-            // 添加边界检查
-            if (
-              move[0] >= 0 &&
-              move[0] < GRID_SIZE &&
-              move[1] >= 0 &&
-              move[1] < GRID_SIZE
-            ) {
-              moves.push([
-                [move[0], i],
-                [move[1], i],
-              ]);
-            }
-          }
-
-          // 转置数组
-          for (let j = 0; j < GRID_SIZE; j++) {
-            grid[j][i] = tmp[j];
-          }
-        }
+    (direction: Direction): boolean => {
+      const current = gameStateRef.current;
+      if (current.gameOver || current.showWinModal) {
+        return false;
       }
 
-      if (moves.length !== 0) {
-        generateNewBlock(grid);
+      const moveResult = moveTiles(current.tiles, direction);
+      if (!moveResult.moved) {
+        return false;
       }
 
-      const newScore = currentState.score + points;
-      const newSteps = currentState.steps + (moves.length > 0 ? 1 : 0);
-      const gameOver = isGameOver(grid);
+      const spawned = spawnRandomTile(moveResult.tiles);
+      const nextGrid = spawned.grid;
+      const newScore = current.score + moveResult.points;
+      const newSteps = current.steps + 1;
+      const newHighestScore = Math.max(current.highestScore, newScore);
+      const reachedWin = hasReachedTarget(nextGrid);
+      const justWon = !current.hasWon && reachedWin;
 
-      // 更新最高分
-      const newHighestScore = Math.max(currentState.highestScore, newScore);
-      if (newHighestScore > currentState.highestScore) {
-        saveHighestScore(newHighestScore);
-      }
+      const snapshot: HistoryEntry = {
+        grid: cloneGrid(current.grid),
+        score: current.score,
+        steps: current.steps,
+        hasWon: current.hasWon,
+      };
+      const nextHistory = [...current.history, snapshot].slice(
+        -MAX_UNDO_HISTORY
+      );
 
-      const newState: GameState = {
-        grid,
+      const nextState: GameState = {
+        grid: nextGrid,
+        tiles: spawned.tiles,
         score: newScore,
         steps: newSteps,
-        gameOver,
-        isAnimating: moves.length > 0,
-        moves,
+        gameOver: isGameOver(nextGrid),
+        hasWon: current.hasWon || reachedWin,
+        showWinModal: justWon,
         highestScore: newHighestScore,
+        history: nextHistory,
         scoreAnimation:
-          points > 0
+          moveResult.points > 0
             ? {
-                points,
-                key: Date.now(),
+                points: moveResult.points,
+                key: scoreAnimationCounter++,
               }
             : undefined,
       };
 
-      setGameState(newState);
-      saveGameState(newState);
-
-      return {
-        moves,
-        points: newScore,
-        steps: newSteps,
-      };
+      commitState(nextState);
+      return true;
     },
-    [shiftBlock, generateNewBlock]
+    [commitState]
   );
 
-  // 初始化游戏
-  const initializeGame = useCallback(() => {
-    const grid = createEmptyGrid();
-    generateNewBlock(grid);
-    generateNewBlock(grid);
+  const undo = useCallback((): boolean => {
+    const current = gameStateRef.current;
+    if (current.history.length === 0) {
+      return false;
+    }
 
-    const newState: GameState = {
-      grid,
-      score: 0,
-      steps: 0,
-      gameOver: false,
-      isAnimating: false,
-      moves: [],
-      highestScore: gameState.highestScore,
+    const previous = current.history[current.history.length - 1];
+    const remainingHistory = current.history.slice(0, -1);
+
+    const nextState: GameState = {
+      grid: cloneGrid(previous.grid),
+      tiles: createTilesFromGrid(previous.grid),
+      score: previous.score,
+      steps: previous.steps,
+      gameOver: isGameOver(previous.grid),
+      hasWon: previous.hasWon,
+      showWinModal: false,
+      highestScore: current.highestScore,
+      history: remainingHistory,
       scoreAnimation: undefined,
     };
 
-    setGameState(newState);
-    saveGameState(newState);
-  }, [generateNewBlock, gameState.highestScore]);
+    commitState(nextState);
+    return true;
+  }, [commitState]);
 
-  // 设置动画状态
-  const setAnimating = useCallback((isAnimating: boolean) => {
-    setGameState((prev) => ({ ...prev, isAnimating }));
-  }, []);
+  const continueAfterWin = useCallback(() => {
+    const current = gameStateRef.current;
+    if (!current.showWinModal) return;
+
+    commitState({
+      ...current,
+      showWinModal: false,
+    });
+  }, [commitState]);
+
+  const initializeGame = useCallback(() => {
+    const { grid, tiles } = createInitialBoard();
+    const nextState: GameState = {
+      grid,
+      tiles,
+      score: 0,
+      steps: 0,
+      gameOver: false,
+      hasWon: false,
+      showWinModal: false,
+      highestScore: gameStateRef.current.highestScore,
+      history: [],
+      scoreAnimation: undefined,
+    };
+
+    commitState(nextState);
+  }, [commitState]);
 
   return {
     gameState,
+    canUndo: gameState.history.length > 0,
     advance,
+    undo,
+    continueAfterWin,
     initializeGame,
-    setAnimating,
   };
 };

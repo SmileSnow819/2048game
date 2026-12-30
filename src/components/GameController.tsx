@@ -1,358 +1,401 @@
-import React, { useEffect, useCallback, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import type { Direction } from '../types/game';
-import { useGame } from '../hooks/useGame';
-import GameGrid from './GameGrid';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { WIN_TARGET } from '../constants/game';
 import { useAIAgent } from '../hooks/useAIAgent';
+import { useGame } from '../hooks/useGame';
+import type { Direction } from '../types/game';
+import GameGrid from './GameGrid';
+
+const SWIPE_THRESHOLD = 25;
+
+const DIRECTION_LABELS: Record<Direction, string> = {
+  up: '上',
+  down: '下',
+  left: '左',
+  right: '右',
+};
+
+const AI_ROUND_OPTIONS: { label: string; value: number }[] = [
+  { label: '1 步', value: 1 },
+  { label: '10 步', value: 10 },
+  { label: '50 步', value: 50 },
+  { label: '持续运行', value: Infinity },
+];
 
 const GameController: React.FC = () => {
-  const { gameState, advance, initializeGame, setAnimating } = useGame();
-  const { playAI, stopAI, isAIRunning, lastDecision } = useAIAgent(
+  const {
     gameState,
+    canUndo,
     advance,
-    { depth: 5, stepDelay: 260 }
-  );
+    undo,
+    continueAfterWin,
+    initializeGame,
+  } = useGame();
+  const { playAI, stopAI, resetDecision, isAIRunning, lastDecision } =
+    useAIAgent(gameState, advance, { stepDelay: 160 });
+
+  const [aiRounds, setAiRounds] = useState<number>(10);
   const swipeAreaRef = useRef<HTMLDivElement | null>(null);
 
-  const handleKeyDown = useCallback(
-    (event: KeyboardEvent) => {
-      if (gameState.isAnimating || gameState.gameOver) return;
+  const handleRestart = useCallback(() => {
+    stopAI();
+    resetDecision();
+    initializeGame();
+  }, [initializeGame, resetDecision, stopAI]);
+
+  const handleUndo = useCallback(() => {
+    stopAI();
+    undo();
+  }, [stopAI, undo]);
+
+  const handleAIClick = useCallback(() => {
+    if (isAIRunning) {
+      stopAI();
+    } else {
+      playAI(aiRounds);
+    }
+  }, [aiRounds, isAIRunning, playAI, stopAI]);
+
+  // 键盘操作：支持方向键、WASD、Ctrl/Cmd+Z 撤回、Esc 停止 AI
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (isAIRunning) {
+          stopAI();
+        } else if (gameState.showWinModal) {
+          continueAfterWin();
+        }
+        return;
+      }
+
+      const target = event.target as HTMLElement | null;
+      const isFormElement =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'SELECT' ||
+        target?.tagName === 'TEXTAREA';
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+        if (!isFormElement && canUndo) {
+          event.preventDefault();
+          handleUndo();
+        }
+        return;
+      }
+
+      if (
+        isFormElement ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        isAIRunning ||
+        gameState.gameOver ||
+        gameState.showWinModal
+      ) {
+        return;
+      }
 
       let direction: Direction | null = null;
-
       switch (event.key) {
         case 'ArrowUp':
+        case 'w':
+        case 'W':
           direction = 'up';
           break;
         case 'ArrowDown':
+        case 's':
+        case 'S':
           direction = 'down';
           break;
         case 'ArrowLeft':
+        case 'a':
+        case 'A':
           direction = 'left';
           break;
         case 'ArrowRight':
+        case 'd':
+        case 'D':
           direction = 'right';
           break;
         default:
           return;
       }
 
-      if (direction) {
-        advance(direction);
+      if (event.key.startsWith('Arrow')) {
+        event.preventDefault();
       }
-    },
-    [gameState.isAnimating, gameState.gameOver, advance]
-  );
 
-  // 移动端触摸处理
-  const handleTouchStart = useCallback(
-    (event: TouchEvent) => {
-      if (gameState.isAnimating || gameState.gameOver) return;
+      advance(direction);
+    };
 
-      event.preventDefault();
-
-      const touchStartX = event.touches[0].clientX;
-      const touchStartY = event.touches[0].clientY;
-
-      const handleTouchEnd = (endEvent: TouchEvent) => {
-        const touchEndX = endEvent.changedTouches[0].clientX;
-        const touchEndY = endEvent.changedTouches[0].clientY;
-
-        const deltaX = touchEndX - touchStartX;
-        const deltaY = touchEndY - touchStartY;
-
-        let direction: Direction | null = null;
-
-        // 判断滑动方向
-        if (Math.abs(deltaY) > Math.abs(deltaX)) {
-          // 垂直滑动
-          if (deltaY < 0) {
-            direction = 'up';
-          } else {
-            direction = 'down';
-          }
-        } else {
-          // 水平滑动
-          if (deltaX < 0) {
-            direction = 'left';
-          } else {
-            direction = 'right';
-          }
-        }
-
-        if (direction) {
-          advance(direction);
-        }
-
-        window.removeEventListener('touchend', handleTouchEnd);
-        window.removeEventListener('touchmove', handleTouchMove);
-      };
-
-      const handleTouchMove = (moveEvent: TouchEvent) => {
-        moveEvent.preventDefault();
-      };
-
-      window.addEventListener('touchmove', handleTouchMove, { passive: false });
-      window.addEventListener('touchend', handleTouchEnd, { once: true });
-    },
-    [gameState.isAnimating, gameState.gameOver, advance]
-  );
-
-  useEffect(() => {
     document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [
+    advance,
+    canUndo,
+    continueAfterWin,
+    gameState.gameOver,
+    gameState.showWinModal,
+    handleUndo,
+    isAIRunning,
+    stopAI,
+  ]);
 
+  // 移动端触摸操作：含死区阈值、单指追踪与 touchcancel 清理
+  useEffect(() => {
     const swipeArea = swipeAreaRef.current;
-    const touchOptions: AddEventListenerOptions = { passive: false };
-    if (swipeArea) {
-      swipeArea.addEventListener('touchstart', handleTouchStart, touchOptions);
-    }
+    if (!swipeArea) return;
 
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-      if (swipeArea) {
-        swipeArea.removeEventListener(
-          'touchstart',
-          handleTouchStart,
-          touchOptions
-        );
+    let activeTouchId: number | null = null;
+    let startX = 0;
+    let startY = 0;
+
+    const cleanupTouchListeners = () => {
+      activeTouchId = null;
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('touchend', handleTouchEnd);
+      window.removeEventListener('touchcancel', handleTouchCancel);
+    };
+
+    const handleTouchMove = (event: TouchEvent) => {
+      if (activeTouchId !== null) {
+        event.preventDefault();
       }
     };
-  }, [handleKeyDown, handleTouchStart]);
 
-  const handleAnimationEnd = useCallback(() => {
-    setAnimating(false);
-  }, [setAnimating]);
+    const handleTouchEnd = (event: TouchEvent) => {
+      if (activeTouchId === null) return;
 
-  const handleRestart = useCallback(() => {
-    initializeGame();
-  }, [initializeGame]);
+      const touch = Array.from(event.changedTouches).find(
+        (item) => item.identifier === activeTouchId
+      );
+      cleanupTouchListeners();
 
-  const gamePointStyle: React.CSSProperties = {
-    fontFamily: "'Oswald', sans-serif",
-    boxShadow: '5px 5px 3px gray',
-    height: '60px',
-    minWidth: '100px',
-    flex: '1',
-    color: 'white',
-    backgroundColor: 'rgb(167, 141, 116)',
-    display: 'flex',
-    justifyContent: 'center',
-    alignItems: 'center',
-    flexDirection: 'column',
-    borderRadius: '8px',
-    margin: '5px',
-    fontSize: '16px',
-    transition: 'all 0.2s ease',
-  };
+      if (
+        !touch ||
+        isAIRunning ||
+        gameState.gameOver ||
+        gameState.showWinModal
+      ) {
+        return;
+      }
 
-  const clickableButtonStyle: React.CSSProperties = {
-    ...gamePointStyle,
-    cursor: 'pointer',
-  };
+      const deltaX = touch.clientX - startX;
+      const deltaY = touch.clientY - startY;
 
-  const handleAIClick = useCallback(() => {
-    if (isAIRunning) {
-      stopAI();
-    } else {
-      playAI(10);
-    }
-  }, [isAIRunning, playAI, stopAI]);
+      if (
+        Math.abs(deltaX) < SWIPE_THRESHOLD &&
+        Math.abs(deltaY) < SWIPE_THRESHOLD
+      ) {
+        return;
+      }
 
-  // 移除未使用的hoverButtonStyle
+      const direction: Direction =
+        Math.abs(deltaY) > Math.abs(deltaX)
+          ? deltaY < 0
+            ? 'up'
+            : 'down'
+          : deltaX < 0
+            ? 'left'
+            : 'right';
 
-  const gameMenuStyle: React.CSSProperties = {
-    display: 'flex',
-    justifyContent: 'center',
-    marginBottom: '15px',
-  };
+      advance(direction);
+    };
 
-  const gameMenuContainerStyle: React.CSSProperties = {
-    height: 'auto',
-    display: 'flex',
-    justifyContent: 'center',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: '8px',
-    maxWidth: '600px',
-    margin: '0 auto',
-    padding: '0 10px',
-  };
+    const handleTouchCancel = () => {
+      cleanupTouchListeners();
+    };
 
-  const gameInfoStyle: React.CSSProperties = {
-    margin: '0 auto',
-    maxWidth: '600px',
-    textAlign: 'center',
-    color: '#776e65',
-    fontWeight: 800,
-    marginTop: '15px',
-    padding: '0 20px',
-  };
+    const handleTouchStart = (event: TouchEvent) => {
+      if (
+        isAIRunning ||
+        gameState.gameOver ||
+        gameState.showWinModal ||
+        event.touches.length !== 1
+      ) {
+        return;
+      }
 
-  const gameContainerStyle: React.CSSProperties = {
-    maxWidth: '600px',
-    margin: '0 auto',
-    padding: '0 20px',
-    width: '100%',
-    boxSizing: 'border-box',
-  };
+      const touch = event.touches[0];
+      activeTouchId = touch.identifier;
+      startX = touch.clientX;
+      startY = touch.clientY;
+
+      window.addEventListener('touchmove', handleTouchMove, { passive: false });
+      window.addEventListener('touchend', handleTouchEnd);
+      window.addEventListener('touchcancel', handleTouchCancel);
+    };
+
+    swipeArea.addEventListener('touchstart', handleTouchStart, {
+      passive: true,
+    });
+
+    return () => {
+      swipeArea.removeEventListener('touchstart', handleTouchStart);
+      cleanupTouchListeners();
+    };
+  }, [advance, gameState.gameOver, gameState.showWinModal, isAIRunning]);
+
+  const currentRoundLabel =
+    AI_ROUND_OPTIONS.find((item) => item.value === aiRounds)?.label ?? '10 步';
 
   return (
-    <div style={gameContainerStyle}>
-      <div
-        style={{ textAlign: 'center', marginBottom: '10px', color: '#776e65' }}
-      >
-        <h2 style={{ margin: '10px 0' }}>React 2048 Game</h2>
-      </div>
-
-      {/* 游戏菜单 */}
-      <div style={gameMenuStyle}>
-        <div style={gameMenuContainerStyle}>
-          <div style={gamePointStyle}>
-            分数
-            <div style={{ position: 'relative', display: 'inline-block' }}>
-              <span style={{ fontWeight: 800 }}>{gameState.score}</span>
-              <AnimatePresence>
-                {gameState.scoreAnimation && (
-                  <motion.span
-                    key={gameState.scoreAnimation.key}
-                    initial={{ opacity: 0, y: 0, scale: 1 }}
-                    animate={{ opacity: 1, y: -30, scale: 1.1 }}
-                    exit={{ opacity: 0, y: -50, scale: 0.8 }}
-                    transition={{ duration: 1, ease: 'easeOut' }}
-                    style={{
-                      position: 'absolute',
-                      left: '20px',
-                      top: '10px',
-                      marginLeft: '8px',
-                      color: '#f65e3b',
-                      fontWeight: 'bold',
-                      fontSize: '24px',
-                      whiteSpace: 'nowrap',
-                      textShadow: '1px 1px 2px rgba(0,0,0,0.6)',
-                    }}
-                  >
-                    +{gameState.scoreAnimation.points}
-                  </motion.span>
-                )}
-              </AnimatePresence>
+    <main className="game-container">
+      <header className="game-header">
+        <h1 className="game-title">2048</h1>
+        <div className="stats-bar" aria-live="polite">
+          <div className="stat-card">
+            <span className="stat-label">分数</span>
+            <div className="stat-value-wrapper">
+              <span className="stat-value">{gameState.score}</span>
+              {gameState.scoreAnimation && (
+                <span
+                  key={gameState.scoreAnimation.key}
+                  className="score-addition"
+                  aria-hidden="true"
+                >
+                  +{gameState.scoreAnimation.points}
+                </span>
+              )}
             </div>
           </div>
-          <div style={gamePointStyle}>
-            最高分
-            <span style={{ fontWeight: 800 }}>{gameState.highestScore}</span>
+          <div className="stat-card">
+            <span className="stat-label">最高分</span>
+            <span className="stat-value">{gameState.highestScore}</span>
           </div>
-          <div style={gamePointStyle}>
-            步数<span style={{ fontWeight: 800 }}>{gameState.steps}</span>
-          </div>
-          <div
-            style={clickableButtonStyle}
-            onClick={handleRestart}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = 'rgb(187, 161, 136)';
-              e.currentTarget.style.transform = 'translateY(-2px)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = 'rgb(167, 141, 116)';
-              e.currentTarget.style.transform = '';
-            }}
-          >
-            <span style={{ fontWeight: 800 }}>再来一局</span>
-          </div>
-          <div
-            style={{
-              ...clickableButtonStyle,
-              backgroundColor: isAIRunning
-                ? '#8f7a66'
-                : clickableButtonStyle.backgroundColor,
-            }}
-            onClick={handleAIClick}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.backgroundColor = isAIRunning
-                ? '#a08b72'
-                : 'rgb(187, 161, 136)';
-              e.currentTarget.style.transform = 'translateY(-2px)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.backgroundColor = isAIRunning
-                ? '#8f7a66'
-                : 'rgb(167, 141, 116)';
-              e.currentTarget.style.transform = '';
-            }}
-          >
-            <span style={{ fontWeight: 800 }}>
-              {isAIRunning ? '停止 AI' : 'AI 走 10 步'}
-            </span>
-            {lastDecision && (
-              <span
-                style={{
-                  fontSize: '14px',
-                  marginTop: '4px',
-                  fontWeight: 400,
-                }}
-              >
-                上次方向: {lastDecision.move} 预测得分:≈{' '}
-                {lastDecision.projectedScore}
-              </span>
-            )}
+          <div className="stat-card">
+            <span className="stat-label">步数</span>
+            <span className="stat-value">{gameState.steps}</span>
           </div>
         </div>
-      </div>
+      </header>
 
-      {/* 游戏网格 */}
-      <div ref={swipeAreaRef}>
-        <GameGrid
-          grid={gameState.grid}
-          moves={gameState.moves}
-          isAnimating={gameState.isAnimating}
-          onAnimationEnd={handleAnimationEnd}
-        />
-      </div>
-
-      {/* 游戏信息 */}
-      <div style={gameInfoStyle}>
-        <div style={{ fontSize: '18px', marginBottom: '5px' }}>
-          游戏方法：使用上下左右箭头移动（或者滑动屏幕）
-        </div>
-        <div>当相同的两个碰撞时，它们会合并成一个！</div>
-      </div>
-
-      {/* 游戏结束提示 */}
-      {gameState.gameOver && (
-        <div
-          style={{
-            position: 'fixed',
-            top: '50%',
-            left: '50%',
-            transform: 'translate(-50%, -50%)',
-            backgroundColor: 'rgba(0, 0, 0, 0.8)',
-            color: 'white',
-            padding: '20px',
-            borderRadius: '10px',
-            textAlign: 'center',
-            zIndex: 1000,
-          }}
+      <section className="controls-bar" aria-label="游戏控制">
+        <button
+          type="button"
+          className="action-btn"
+          onClick={handleUndo}
+          disabled={!canUndo || isAIRunning}
         >
-          <h2>游戏结束！</h2>
-          <p>最终得分: {gameState.score}</p>
-          <p>最高分: {gameState.highestScore}</p>
-          <button
-            onClick={handleRestart}
-            style={{
-              marginTop: '10px',
-              padding: '10px 20px',
-              backgroundColor: '#8f7a66',
-              color: 'white',
-              border: 'none',
-              borderRadius: '5px',
-              cursor: 'pointer',
-              fontSize: '16px',
+          撤回
+        </button>
+        <button type="button" className="action-btn" onClick={handleRestart}>
+          再来一局
+        </button>
+        <div className="ai-controls">
+          <select
+            className="ai-select"
+            aria-label="AI 运行步数"
+            value={aiRounds === Infinity ? 'infinity' : String(aiRounds)}
+            onChange={(event) => {
+              const val = event.target.value;
+              setAiRounds(val === 'infinity' ? Infinity : Number(val));
             }}
+            disabled={isAIRunning}
           >
-            重新开始
+            {AI_ROUND_OPTIONS.map((option) => (
+              <option
+                key={option.label}
+                value={
+                  option.value === Infinity ? 'infinity' : String(option.value)
+                }
+              >
+                AI {option.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className={`action-btn ${isAIRunning ? 'action-btn-active' : 'action-btn-primary'}`}
+            onClick={handleAIClick}
+            disabled={gameState.gameOver || gameState.showWinModal}
+          >
+            {isAIRunning ? '停止 AI' : `运行 (${currentRoundLabel})`}
           </button>
         </div>
+      </section>
+
+      {(isAIRunning || lastDecision) && (
+        <div className="ai-status" aria-live="polite">
+          {isAIRunning ? 'AI 思考运行中 · ' : ''}
+          {lastDecision
+            ? `上次决策：向${DIRECTION_LABELS[lastDecision.move]}（局面评估 ${lastDecision.score}）`
+            : '正在评估最佳移动...'}
+        </div>
       )}
-    </div>
+
+      <div ref={swipeAreaRef} className="board-wrapper">
+        <GameGrid tiles={gameState.tiles} />
+      </div>
+
+      <footer className="game-info">
+        <p>使用方向键 / WASD 或在棋盘上滑动移动方块，Ctrl/Cmd+Z 可撤回。</p>
+        <p>相同数字碰撞合并，挑战 {WIN_TARGET} 与更高分！</p>
+      </footer>
+
+      {gameState.showWinModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="win-modal-title"
+        >
+          <div className="modal-card">
+            <h2 id="win-modal-title">恭喜达成 {WIN_TARGET}！</h2>
+            <p>当前得分：{gameState.score}</p>
+            <p>累计步数：{gameState.steps}</p>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="action-btn action-btn-primary"
+                onClick={continueAfterWin}
+              >
+                继续挑战
+              </button>
+              <button
+                type="button"
+                className="action-btn"
+                onClick={handleRestart}
+              >
+                再来一局
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {gameState.gameOver && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="gameover-modal-title"
+        >
+          <div className="modal-card">
+            <h2 id="gameover-modal-title">游戏结束</h2>
+            <p>最终得分：{gameState.score}</p>
+            <p>历史最高：{gameState.highestScore}</p>
+            <p>总步数：{gameState.steps}</p>
+            <div className="modal-actions">
+              {canUndo && (
+                <button
+                  type="button"
+                  className="action-btn"
+                  onClick={handleUndo}
+                >
+                  撤回一步
+                </button>
+              )}
+              <button
+                type="button"
+                className="action-btn action-btn-primary"
+                onClick={handleRestart}
+              >
+                重新开始
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </main>
   );
 };
 
