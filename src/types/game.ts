@@ -10,6 +10,7 @@ export interface Tile {
   col: number;
   isNew?: boolean;
   isMerged?: boolean;
+  isUndoAppear?: boolean;
   mergedFrom?: [Tile, Tile];
 }
 
@@ -20,6 +21,7 @@ export interface ScoreAnimation {
 
 export interface HistoryEntry {
   grid: Grid;
+  tiles?: Tile[];
   score: number;
   steps: number;
   hasWon: boolean;
@@ -36,6 +38,7 @@ export interface GameState {
   highestScore: number;
   history: HistoryEntry[];
   scoreAnimation?: ScoreAnimation;
+  highScoreCelebrationKey?: number;
 }
 
 export interface PersistedGameState {

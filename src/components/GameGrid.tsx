@@ -17,6 +17,7 @@ interface RenderTile {
   col: number;
   isNew?: boolean;
   isMerged?: boolean;
+  isUndoAppear?: boolean;
   isMergingSource?: boolean;
 }
 
@@ -57,6 +58,7 @@ const GameGrid: React.FC<GameGridProps> = ({ tiles }) => {
         col: tile.col,
         isNew: tile.isNew,
         isMerged: tile.isMerged,
+        isUndoAppear: tile.isUndoAppear,
       });
     }
 
@@ -91,6 +93,7 @@ const GameGrid: React.FC<GameGridProps> = ({ tiles }) => {
             getDigitClass(tile.value),
             tile.isNew ? 'tile-new' : '',
             tile.isMerged ? 'tile-merged' : '',
+            tile.isUndoAppear ? 'tile-undo-appear' : '',
           ]
             .filter(Boolean)
             .join(' ');

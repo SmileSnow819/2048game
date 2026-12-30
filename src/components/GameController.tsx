@@ -234,37 +234,38 @@ const GameController: React.FC = () => {
     };
   }, [advance, gameState.gameOver, gameState.showWinModal, isAIRunning]);
 
-  const currentRoundLabel =
-    AI_ROUND_OPTIONS.find((item) => item.value === aiRounds)?.label ?? '10 步';
+  const showAIStatus = isAIRunning || lastDecision !== null;
 
   return (
     <main className="game-container">
       <header className="game-header">
         <h1 className="game-title">2048</h1>
-        <div className="stats-bar" aria-live="polite">
-          <div className="stat-card">
-            <span className="stat-label">分数</span>
-            <div className="stat-value-wrapper">
-              <span className="stat-value">{gameState.score}</span>
-              {gameState.scoreAnimation && (
-                <span
-                  key={gameState.scoreAnimation.key}
-                  className="score-addition"
-                  aria-hidden="true"
-                >
-                  +{gameState.scoreAnimation.points}
-                </span>
-              )}
-            </div>
+        <div className="stat-card" aria-live="polite">
+          <span className="stat-label">分数</span>
+          <div className="stat-value-wrapper">
+            <span className="stat-value">{gameState.score}</span>
+            {gameState.scoreAnimation && (
+              <span
+                key={gameState.scoreAnimation.key}
+                className="score-addition"
+                aria-hidden="true"
+              >
+                +{gameState.scoreAnimation.points}
+              </span>
+            )}
           </div>
-          <div className="stat-card">
-            <span className="stat-label">最高分</span>
-            <span className="stat-value">{gameState.highestScore}</span>
-          </div>
-          <div className="stat-card">
-            <span className="stat-label">步数</span>
-            <span className="stat-value">{gameState.steps}</span>
-          </div>
+        </div>
+        <div
+          key={`best-${gameState.highScoreCelebrationKey ?? 0}`}
+          className={`stat-card${gameState.highScoreCelebrationKey ? ' stat-card-record' : ''}`}
+          aria-live="polite"
+        >
+          <span className="stat-label">最高分</span>
+          <span className="stat-value">{gameState.highestScore}</span>
+        </div>
+        <div className="stat-card" aria-live="polite">
+          <span className="stat-label">步数</span>
+          <span className="stat-value">{gameState.steps}</span>
         </div>
       </header>
 
@@ -304,23 +305,28 @@ const GameController: React.FC = () => {
           </select>
           <button
             type="button"
-            className={`action-btn ${isAIRunning ? 'action-btn-active' : 'action-btn-primary'}`}
+            className={`action-btn ai-run-btn ${isAIRunning ? 'action-btn-active' : 'action-btn-primary'}`}
             onClick={handleAIClick}
             disabled={gameState.gameOver || gameState.showWinModal}
           >
-            {isAIRunning ? '停止 AI' : `运行 (${currentRoundLabel})`}
+            {isAIRunning ? '停止 AI' : '开始 AI'}
           </button>
         </div>
       </section>
 
-      {(isAIRunning || lastDecision) && (
-        <div className="ai-status" aria-live="polite">
-          {isAIRunning ? 'AI 思考运行中 · ' : ''}
-          {lastDecision
-            ? `上次决策：向${DIRECTION_LABELS[lastDecision.move]}（局面评估 ${lastDecision.score}）`
-            : '正在评估最佳移动...'}
+      <div
+        className={`ai-status-collapse${showAIStatus ? ' ai-status-open' : ''}`}
+        aria-hidden={!showAIStatus}
+      >
+        <div className="ai-status-inner">
+          <div className="ai-status" aria-live="polite">
+            {isAIRunning ? 'AI 思考运行中 · ' : ''}
+            {lastDecision
+              ? `上次决策：向${DIRECTION_LABELS[lastDecision.move]}（局面评估 ${lastDecision.score}）`
+              : '正在评估最佳移动...'}
+          </div>
         </div>
-      )}
+      </div>
 
       <div ref={swipeAreaRef} className="board-wrapper">
         <GameGrid tiles={gameState.tiles} />
@@ -338,7 +344,7 @@ const GameController: React.FC = () => {
           aria-modal="true"
           aria-labelledby="win-modal-title"
         >
-          <div className="modal-card">
+          <div className="modal-card modal-card-win">
             <h2 id="win-modal-title">恭喜达成 {WIN_TARGET}！</h2>
             <p>当前得分：{gameState.score}</p>
             <p>累计步数：{gameState.steps}</p>

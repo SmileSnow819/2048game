@@ -16,6 +16,7 @@ import {
 } from '../utils/game';
 
 let scoreAnimationCounter = 1;
+let highScoreCelebrationCounter = 1;
 
 const persistState = (state: GameState): void => {
   saveGameState({
@@ -24,7 +25,12 @@ const persistState = (state: GameState): void => {
     steps: state.steps,
     hasWon: state.hasWon,
     wonAcknowledged: state.hasWon && !state.showWinModal,
-    history: state.history,
+    history: state.history.map(({ grid, score, steps, hasWon }) => ({
+      grid,
+      score,
+      steps,
+      hasWon,
+    })),
   });
   saveHighestScore(state.highestScore);
 };
@@ -46,6 +52,7 @@ const createInitialState = (): GameState => {
       highestScore: resolvedHighest,
       history: saved.history,
       scoreAnimation: undefined,
+      highScoreCelebrationKey: undefined,
     };
   }
 
@@ -61,12 +68,15 @@ const createInitialState = (): GameState => {
     highestScore,
     history: [],
     scoreAnimation: undefined,
+    highScoreCelebrationKey: undefined,
   };
 };
 
 export const useGame = () => {
   const [gameState, setGameState] = useState<GameState>(createInitialState);
   const gameStateRef = useRef<GameState>(gameState);
+  const baselineHighestRef = useRef<number>(gameState.highestScore);
+  const hasCelebratedRecordRef = useRef<boolean>(false);
 
   const commitState = useCallback((next: GameState) => {
     gameStateRef.current = next;
@@ -91,11 +101,26 @@ export const useGame = () => {
       const newScore = current.score + moveResult.points;
       const newSteps = current.steps + 1;
       const newHighestScore = Math.max(current.highestScore, newScore);
+      const brokeRecordFirstTime =
+        baselineHighestRef.current > 0 &&
+        !hasCelebratedRecordRef.current &&
+        newScore > baselineHighestRef.current;
+
+      if (brokeRecordFirstTime) {
+        hasCelebratedRecordRef.current = true;
+      }
+
       const reachedWin = hasReachedTarget(nextGrid);
       const justWon = !current.hasWon && reachedWin;
 
       const snapshot: HistoryEntry = {
         grid: cloneGrid(current.grid),
+        tiles: current.tiles.map(({ id, value, row, col }) => ({
+          id,
+          value,
+          row,
+          col,
+        })),
         score: current.score,
         steps: current.steps,
         hasWon: current.hasWon,
@@ -121,6 +146,9 @@ export const useGame = () => {
                 key: scoreAnimationCounter++,
               }
             : undefined,
+        highScoreCelebrationKey: brokeRecordFirstTime
+          ? highScoreCelebrationCounter++
+          : current.highScoreCelebrationKey,
       };
 
       commitState(nextState);
@@ -138,9 +166,35 @@ export const useGame = () => {
     const previous = current.history[current.history.length - 1];
     const remainingHistory = current.history.slice(0, -1);
 
+    const activeDomIds = new Set<number>();
+    for (const tile of current.tiles) {
+      activeDomIds.add(tile.id);
+      if (tile.mergedFrom) {
+        activeDomIds.add(tile.mergedFrom[0].id);
+        activeDomIds.add(tile.mergedFrom[1].id);
+      }
+    }
+
+    const restoredTiles = previous.tiles
+      ? previous.tiles.map((tile) =>
+          activeDomIds.has(tile.id)
+            ? { id: tile.id, value: tile.value, row: tile.row, col: tile.col }
+            : {
+                id: tile.id,
+                value: tile.value,
+                row: tile.row,
+                col: tile.col,
+                isUndoAppear: true,
+              }
+        )
+      : createTilesFromGrid(previous.grid).map((tile) => ({
+          ...tile,
+          isUndoAppear: true,
+        }));
+
     const nextState: GameState = {
       grid: cloneGrid(previous.grid),
-      tiles: createTilesFromGrid(previous.grid),
+      tiles: restoredTiles,
       score: previous.score,
       steps: previous.steps,
       gameOver: isGameOver(previous.grid),
@@ -167,6 +221,9 @@ export const useGame = () => {
 
   const initializeGame = useCallback(() => {
     const { grid, tiles } = createInitialBoard();
+    baselineHighestRef.current = gameStateRef.current.highestScore;
+    hasCelebratedRecordRef.current = false;
+
     const nextState: GameState = {
       grid,
       tiles,
@@ -178,6 +235,7 @@ export const useGame = () => {
       highestScore: gameStateRef.current.highestScore,
       history: [],
       scoreAnimation: undefined,
+      highScoreCelebrationKey: undefined,
     };
 
     commitState(nextState);
