@@ -1,180 +1,171 @@
-import { GRID_SIZE } from '../constants/game';
-import type { Direction, GameState, Grid } from '../types/game';
-import { deepCloneGrid, randomChoice } from './game';
+import { SPAWN_FOUR_PROBABILITY } from '../constants/game';
+import type { AIDecision, Direction, Grid } from '../types/game';
+import { cloneGrid, getEmptyCells, isGameOver, moveGrid } from './game';
 
-const DIRECTIONS: Direction[] = ['left', 'right', 'up', 'down'];
+const DIRECTIONS: Direction[] = ['up', 'left', 'right', 'down'];
+const GAME_OVER_PENALTY = -1_000_000;
 
-interface SimulationState {
-  grid: Grid;
-  score: number;
-}
+// 蛇形位置权重矩阵：引导最大方块固定在左上角并按蛇形递减排列
+const SNAKE_WEIGHTS = [
+  [64, 32, 16, 8],
+  [0.5, 1, 2, 4],
+  [0.25, 0.125, 0.0625, 0.03125],
+  [0.002, 0.004, 0.008, 0.016],
+];
 
-interface SimulationResult extends SimulationState {
-  moved: boolean;
-}
+export const evaluateBoard = (grid: Grid): number => {
+  const size = grid.length;
+  let emptyCount = 0;
+  let maxTile = 0;
+  let positionScore = 0;
+  let mergeBonus = 0;
+  let smoothnessPenalty = 0;
 
-const collectEmptyCells = (grid: Grid): [number, number][] => {
-  const cells: [number, number][] = [];
+  for (let row = 0; row < size; row++) {
+    for (let col = 0; col < size; col++) {
+      const value = grid[row][col];
+      if (value === null) {
+        emptyCount++;
+        continue;
+      }
 
-  for (let i = 0; i < GRID_SIZE; i++) {
-    for (let j = 0; j < GRID_SIZE; j++) {
-      if (grid[i][j] === null) {
-        cells.push([i, j]);
+      if (value > maxTile) {
+        maxTile = value;
+      }
+
+      positionScore += value * (SNAKE_WEIGHTS[row]?.[col] ?? 0.001);
+
+      // 右侧相邻评估
+      if (col + 1 < size) {
+        const right = grid[row][col + 1];
+        if (right !== null) {
+          if (right === value) {
+            mergeBonus += value * 2;
+          } else {
+            smoothnessPenalty += Math.abs(value - right) * 0.5;
+          }
+        }
+      }
+
+      // 下方相邻评估
+      if (row + 1 < size) {
+        const down = grid[row + 1][col];
+        if (down !== null) {
+          if (down === value) {
+            mergeBonus += value * 2;
+          } else {
+            smoothnessPenalty += Math.abs(value - down) * 0.5;
+          }
+        }
       }
     }
   }
 
-  return cells;
+  if (emptyCount === 0 && isGameOver(grid)) {
+    return GAME_OVER_PENALTY;
+  }
+
+  const cornerBonus = grid[0][0] === maxTile ? maxTile * 16 : 0;
+  const emptyBonus = emptyCount * (maxTile * 1.5 + 32);
+
+  return (
+    positionScore +
+    cornerBonus +
+    emptyBonus +
+    mergeBonus -
+    smoothnessPenalty
+  );
 };
 
-const spawnRandomBlock = (grid: Grid): void => {
-  const empty = collectEmptyCells(grid);
+const expectimax = (
+  grid: Grid,
+  depth: number,
+  isPlayerTurn: boolean
+): number => {
+  if (depth <= 0) {
+    return evaluateBoard(grid);
+  }
 
-  if (empty.length === 0) return;
+  if (isPlayerTurn) {
+    let best = -Infinity;
+    let movedAny = false;
 
-  const [row, col] = randomChoice(empty);
-  grid[row][col] = 2;
-};
+    for (const direction of DIRECTIONS) {
+      const result = moveGrid(grid, direction);
+      if (!result.moved) continue;
+      movedAny = true;
 
-const shiftLine = (
-  line: (number | null)[],
-  isReverse: boolean
-): { line: (number | null)[]; moved: boolean; points: number } => {
-  const arr = [...line];
-  let moved = false;
-  let points = 0;
-
-  let head = isReverse ? arr.length - 1 : 0;
-  let tail = isReverse ? head - 1 : 1;
-  const incr = isReverse ? -1 : 1;
-
-  while (tail >= 0 && tail < arr.length) {
-    if (arr[tail] === null) {
-      tail += incr;
-      continue;
+      const value =
+        result.points + expectimax(result.grid, depth - 1, false);
+      if (value > best) {
+        best = value;
+      }
     }
 
-    if (arr[head] === null) {
-      arr[head] = arr[tail];
-      arr[tail] = null;
-      moved = true;
-      tail += incr;
-    } else if (arr[head] === arr[tail]) {
-      arr[head] = (arr[head] as number) * 2;
-      arr[tail] = null;
-      points += arr[head] as number;
-      moved = true;
-      head += incr;
-      tail += incr;
+    return movedAny ? best : GAME_OVER_PENALTY;
+  }
+
+  const emptyCells = getEmptyCells(grid);
+  if (emptyCells.length === 0) {
+    return evaluateBoard(grid);
+  }
+
+  const evalFour = emptyCells.length <= 6 || depth <= 1;
+  const probTwo = 1 - SPAWN_FOUR_PROBABILITY;
+  let total = 0;
+
+  for (const [row, col] of emptyCells) {
+    grid[row][col] = 2;
+    const scoreTwo = expectimax(grid, depth - 1, true);
+
+    if (evalFour) {
+      grid[row][col] = 4;
+      const scoreFour = expectimax(grid, depth - 1, true);
+      total += probTwo * scoreTwo + SPAWN_FOUR_PROBABILITY * scoreFour;
     } else {
-      head += incr;
-      if (head === tail) {
-        tail += incr;
-      }
+      total += scoreTwo;
     }
+
+    grid[row][col] = null;
   }
 
-  return { line: arr, moved, points };
-};
-
-const simulate = (
-  state: SimulationState,
-  direction: Direction
-): SimulationResult => {
-  const grid = deepCloneGrid(state.grid);
-  const isReverse = direction === 'right' || direction === 'down';
-  let moved = false;
-  let gained = 0;
-
-  if (direction === 'left' || direction === 'right') {
-    for (let row = 0; row < GRID_SIZE; row++) {
-      const { line, moved: rowMoved, points } = shiftLine(grid[row], isReverse);
-      grid[row] = line;
-      moved = moved || rowMoved;
-      gained += points;
-    }
-  } else {
-    for (let col = 0; col < GRID_SIZE; col++) {
-      const tmp: (number | null)[] = [];
-
-      for (let row = 0; row < GRID_SIZE; row++) {
-        tmp.push(grid[row][col]);
-      }
-
-      const { line, moved: colMoved, points } = shiftLine(tmp, isReverse);
-
-      for (let row = 0; row < GRID_SIZE; row++) {
-        grid[row][col] = line[row];
-      }
-
-      moved = moved || colMoved;
-      gained += points;
-    }
-  }
-
-  if (moved) {
-    spawnRandomBlock(grid);
-  }
-
-  return {
-    grid,
-    score: state.score + gained,
-    moved,
-  };
-};
-
-const evaluateNode = (state: SimulationState, depth: number): number => {
-  if (depth === 0) return state.score;
-
-  let best = -Infinity;
-
-  for (const direction of DIRECTIONS) {
-    const result = simulate(state, direction);
-    if (!result.moved) continue;
-
-    const projected = evaluateNode(
-      { grid: result.grid, score: result.score },
-      depth - 1
-    );
-
-    if (projected > best) {
-      best = projected;
-    }
-  }
-
-  return best === -Infinity ? state.score : best;
+  return total / emptyCells.length;
 };
 
 export const evaluateBestMove = (
-  gameState: GameState,
-  depth = 5
-): { move: Direction; points: number } | null => {
-  const state: SimulationState = {
-    grid: deepCloneGrid(gameState.grid),
-    score: gameState.score,
-  };
+  input: Grid | { grid: Grid },
+  depth?: number
+): AIDecision | null => {
+  const grid = Array.isArray(input) ? cloneGrid(input) : cloneGrid(input.grid);
+  const emptyCount = getEmptyCells(grid).length;
+  // 空格较少时自动加深搜索层数，空格多时保持低延迟
+  const searchDepth = depth ?? (emptyCount <= 4 ? 5 : 3);
 
   let bestMove: Direction | null = null;
   let bestScore = -Infinity;
 
   for (const direction of DIRECTIONS) {
-    const result = simulate(state, direction);
+    const result = moveGrid(grid, direction);
     if (!result.moved) continue;
 
-    const projected =
-      depth > 1
-        ? evaluateNode({ grid: result.grid, score: result.score }, depth - 1)
-        : result.score;
+    const score =
+      result.points +
+      (searchDepth > 1
+        ? expectimax(result.grid, searchDepth - 1, false)
+        : evaluateBoard(result.grid));
 
-    if (projected > bestScore) {
-      bestScore = projected;
+    if (score > bestScore) {
+      bestScore = score;
       bestMove = direction;
     }
   }
 
-  if (bestMove) {
-    return { move: bestMove, points: bestScore };
+  if (!bestMove) {
+    return null;
   }
 
-  return null;
+  return {
+    move: bestMove,
+    score: Math.round(bestScore),
+  };
 };
